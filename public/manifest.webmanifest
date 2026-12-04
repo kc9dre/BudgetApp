@@ -1,0 +1,17 @@
+{
+  "name": "LedgerFlow Budget",
+  "short_name": "LedgerFlow",
+  "description": "Cross-platform budget and CSV transaction tracker with cloud sync",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
