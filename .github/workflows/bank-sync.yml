@@ -1,0 +1,22 @@
+name: Scheduled Bank Sync (Every 2 Hours)
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Plaid Cron Sync
+        run: |
+          status=$(curl -s -o /tmp/resp.txt -w "%{http_code}" \
+            -X POST "https://budget-app-six-orpin.vercel.app/api/plaid/cron-sync" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}")
+          cat /tmp/resp.txt
+          echo ""
+          if [ "$status" -ne 200 ]; then
+            echo "Sync failed with HTTP $status"
+            exit 1
+          fi

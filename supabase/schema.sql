@@ -206,3 +206,26 @@ create policy "Editors and owners can manage planned meals"
   on public.planned_meals for all
   using (public.user_budget_role(budget_id) in ('owner', 'editor'))
   with check (public.user_budget_role(budget_id) in ('owner', 'editor'));
+
+-- Plaid bank connections (accessed server-side via SUPABASE_SERVICE_ROLE_KEY so access_token stays private)
+create table if not exists public.plaid_items (
+  id text primary key, -- Plaid item_id
+  budget_id text references public.budgets(id) on delete cascade not null,
+  user_id uuid references auth.users(id) on delete cascade not null,
+  owner_name text not null default 'Member',
+  institution_name text not null default 'Connected Bank',
+  access_token text not null,
+  sync_cursor text,
+  last_synced_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_plaid_items_budget on public.plaid_items(budget_id);
+
+alter table public.plaid_items enable row level security;
+
+-- Ensure API roles can access public schema tables, sequences, and RPC functions (RLS still enforces row-level access)
+grant usage on schema public to anon, authenticated, service_role;
+grant all on all tables in schema public to anon, authenticated, service_role;
+grant all on all sequences in schema public to anon, authenticated, service_role;
+grant execute on all functions in schema public to anon, authenticated, service_role;

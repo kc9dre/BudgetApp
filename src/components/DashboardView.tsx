@@ -1,10 +1,11 @@
 import React, { useMemo } from 'react';
-import { ArrowDownRight, ArrowUpRight, Wallet, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, Wallet, Upload } from 'lucide-react';
 import { ActiveTab, BudgetRole, Category, Transaction } from '../types';
 
 interface DashboardViewProps {
   budgetName: string;
   userRole: BudgetRole;
+  warningThresholdPct: number;
   transactions: Transaction[];
   categories: Category[];
   selectedMonth: string;
@@ -15,6 +16,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   budgetName,
   userRole,
+  warningThresholdPct,
   transactions,
   categories,
   selectedMonth,
@@ -50,12 +52,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .filter((c) => c.type === 'expense')
       .map((cat) => {
         const spent = spentMap.get(cat.id) || 0;
-        const pct = cat.monthlyBudget > 0 ? Math.min((spent / cat.monthlyBudget) * 100, 100) : 0;
+        const rawPct = cat.monthlyBudget > 0 ? (spent / cat.monthlyBudget) * 100 : 0;
+        const pct = Math.min(rawPct, 100);
         const over = cat.monthlyBudget > 0 && spent > cat.monthlyBudget;
-        return { category: cat, spent, pct, over };
+        const nearLimit = !over && cat.monthlyBudget > 0 && rawPct >= warningThresholdPct;
+        return { category: cat, spent, pct, rawPct, over, nearLimit };
       })
       .sort((a, b) => b.spent - a.spent);
-  }, [monthTxs, categories]);
+  }, [monthTxs, categories, warningThresholdPct]);
+
+  const budgetWarnings = useMemo(
+    () => categoryBreakdown.filter((item) => item.over || item.nearLimit),
+    [categoryBreakdown]
+  );
 
   const recentTxs = useMemo(
     () => [...monthTxs].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6),
@@ -89,6 +98,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           )}
         </div>
       </div>
+
+      {budgetWarnings.length > 0 && (
+        <div className="alert alert-warning stack-xs" role="alert">
+          <div className="row-gap">
+            <AlertTriangle size={18} />
+            <strong>
+              Budget Alert ({budgetWarnings.length} categor
+              {budgetWarnings.length === 1 ? 'y' : 'ies'} near or over limit)
+            </strong>
+          </div>
+          <div className="ing-list">
+            {budgetWarnings.map(({ category, spent, rawPct, over }) => (
+              <span
+                key={category.id}
+                className={`badge ${over ? 'badge-rose' : 'badge-amber'}`}
+              >
+                {category.name}: ${spent.toFixed(0)} / ${category.monthlyBudget.toFixed(0)} (
+                {Math.round(rawPct)}%)
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid-3">
         <div className="card kpi-card">
@@ -129,23 +161,29 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             )}
           </div>
           <div className="stack-sm">
-            {categoryBreakdown.map(({ category, spent, pct, over }) => (
+            {categoryBreakdown.map(({ category, spent, pct, over, nearLimit }) => (
               <div key={category.id} className="budget-row">
                 <div className="row-between small">
                   <span className="row-gap">
                     <span className="dot" style={{ backgroundColor: category.color }} />
                     <strong>{category.name}</strong>
+                    {over && <span className="badge badge-rose">Over</span>}
+                    {nearLimit && <span className="badge badge-amber">Near Limit</span>}
                   </span>
-                  <span className={`mono ${over ? 'text-rose' : 'muted'}`}>
+                  <span
+                    className={`mono ${
+                      over ? 'text-rose' : nearLimit ? 'text-amber' : 'muted'
+                    }`}
+                  >
                     ${spent.toFixed(0)} / ${category.monthlyBudget.toFixed(0)}
                   </span>
                 </div>
                 <div className="progress-track">
                   <div
-                    className={`progress-fill ${over ? 'over' : ''}`}
+                    className={`progress-fill ${over ? 'over' : nearLimit ? 'near' : ''}`}
                     style={{
                       width: `${pct}%`,
-                      backgroundColor: over ? undefined : category.color,
+                      backgroundColor: over || nearLimit ? undefined : category.color,
                     }}
                   />
                 </div>

@@ -11,14 +11,24 @@ import {
 } from 'lucide-react';
 import {
   ActiveTab,
+  AlertSettings,
   BudgetRole,
   BudgetWorkspace,
   Category,
   InventoryItem,
+  PlaidConnection,
   PlannedMeal,
   SyncSettings,
   Transaction,
 } from './types';
+import {
+  createPlaidLinkToken,
+  exchangePlaidPublicToken,
+  fetchPlaidConnections,
+  loadAlertSettings,
+  saveAlertSettings,
+  syncPlaidBanks,
+} from './services/plaidClient';
 import {
   DEFAULT_BUDGETS,
   DEFAULT_CATEGORIES,
@@ -83,6 +93,10 @@ export function App() {
     new Date().toISOString().slice(0, 7)
   );
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(() => loadSyncSettings());
+  const [alertSettings, setAlertSettings] = useState<AlertSettings>(() => loadAlertSettings());
+  const [plaidConnections, setPlaidConnections] = useState<PlaidConnection[]>([]);
+  const [isBankSyncing, setIsBankSyncing] = useState<boolean>(false);
+  const [bankSyncStatus, setBankSyncStatus] = useState<string>('');
   const [user, setUser] = useState<User | null>(null);
   const [syncStatus, setSyncStatus] = useState<string>('');
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -207,6 +221,157 @@ export function App() {
       setIsSyncing(false);
     }
   };
+
+  const handleSyncBanksNow = async () => {
+    if (!supabase || !user) return;
+    setIsBankSyncing(true);
+    setBankSyncStatus('Pulling latest bank transactions...');
+    try {
+      const result = await syncPlaidBanks(supabase, activeBudget.id);
+      setPlaidConnections(result.connections);
+      const nextAlert = { ...alertSettings, lastBankSyncAt: new Date().toISOString() };
+      setAlertSettings(nextAlert);
+      saveAlertSettings(nextAlert);
+      setBankSyncStatus(
+        `Bank pull complete: ${result.added} new, ${result.modified} updated.`
+      );
+      await handleSyncNow();
+    } catch (err) {
+      setBankSyncStatus(
+        `Bank pull failed: ${err instanceof Error ? err.message : 'Unknown error'}`
+      );
+    } finally {
+      setIsBankSyncing(false);
+    }
+  };
+
+  const handleRequestLinkToken = async (): Promise<string | null> => {
+    if (!supabase || !user) {
+      setBankSyncStatus('Please sign in to Cloud Sync first.');
+      return null;
+    }
+    try {
+      setBankSyncStatus('Opening Plaid bank connector...');
+      return await createPlaidLinkToken(supabase);
+    } catch (err) {
+      setBankSyncStatus(
+        `Could not start Plaid Link: ${err instanceof Error ? err.message : 'Unknown error'}`
+      );
+      return null;
+    }
+  };
+
+  const handlePlaidSuccess = async (publicToken: string, institutionName: string) => {
+    if (!supabase || !user) return;
+    setIsBankSyncing(true);
+    setBankSyncStatus(`Linking ${institutionName}...`);
+    try {
+      const res = await exchangePlaidPublicToken(supabase, {
+        public_token: publicToken,
+        budget_id: activeBudget.id,
+        institution_name: institutionName,
+        owner_name: currentUser.name,
+      });
+      const conns = await fetchPlaidConnections(supabase, activeBudget.id);
+      setPlaidConnections(conns);
+      setBankSyncStatus(`Connected ${institutionName} (${res.added} transactions imported).`);
+      await handleSyncNow();
+    } catch (err) {
+      setBankSyncStatus(
+        `Failed to link bank: ${err instanceof Error ? err.message : 'Unknown error'}`
+      );
+    } finally {
+      setIsBankSyncing(false);
+    }
+  };
+
+  // Load Plaid connections when signed in & active budget changes
+  useEffect(() => {
+    if (!supabase || !user) {
+      setPlaidConnections([]);
+      return;
+    }
+    void fetchPlaidConnections(supabase, activeBudget.id)
+      .then(setPlaidConnections)
+      .catch(() => {
+        // ignore if Plaid backend env vars are not yet configured
+      });
+  }, [supabase, user, activeBudget.id]);
+
+  // Automatic bank pull every N hours (default 2h) while app is used
+  useEffect(() => {
+    if (!supabase || !user || plaidConnections.length === 0) return;
+    const hours = alertSettings.autoBankSyncHours;
+    if (!hours || hours <= 0) return;
+
+    const intervalMs = hours * 60 * 60 * 1000;
+    const lastMs = alertSettings.lastBankSyncAt
+      ? new Date(alertSettings.lastBankSyncAt).getTime()
+      : 0;
+
+    if (Date.now() - lastMs >= intervalMs) {
+      void handleSyncBanksNow();
+    }
+
+    const timer = window.setInterval(() => {
+      void handleSyncBanksNow();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [supabase, user, plaidConnections.length, alertSettings.autoBankSyncHours]);
+
+  // Browser / PWA notification when any category crosses warningThresholdPct or 100%
+  useEffect(() => {
+    if (!alertSettings.browserNotifications) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const spentMap = new Map<string, number>();
+    for (const tx of activeTransactions) {
+      if (tx.type === 'expense' && tx.date.startsWith(currentMonth)) {
+        spentMap.set(tx.categoryId, (spentMap.get(tx.categoryId) || 0) + tx.amount);
+      }
+    }
+
+    const notifiedKey = `ledgerflow_notified_${activeBudget.id}_${currentMonth}`;
+    let notified: Record<string, string> = {};
+    try {
+      notified = JSON.parse(localStorage.getItem(notifiedKey) || '{}') as Record<string, string>;
+    } catch {
+      notified = {};
+    }
+
+    let changed = false;
+    for (const cat of activeCategories) {
+      if (cat.type !== 'expense' || cat.monthlyBudget <= 0) continue;
+      const spent = spentMap.get(cat.id) || 0;
+      const pct = (spent / cat.monthlyBudget) * 100;
+      const level = pct >= 100 ? 'over' : pct >= alertSettings.warningThresholdPct ? 'near' : '';
+      if (level && notified[cat.id] !== level) {
+        new Notification(
+          level === 'over'
+            ? `Over Budget: ${cat.name}`
+            : `Budget Warning: ${cat.name}`,
+          {
+            body: `${activeBudget.name} — $${spent.toFixed(0)} of $${cat.monthlyBudget.toFixed(0)} (${Math.round(pct)}%)`,
+            icon: '/icon.svg',
+          }
+        );
+        notified[cat.id] = level;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      localStorage.setItem(notifiedKey, JSON.stringify(notified));
+    }
+  }, [
+    activeTransactions,
+    activeCategories,
+    activeBudget.id,
+    activeBudget.name,
+    alertSettings.browserNotifications,
+    alertSettings.warningThresholdPct,
+  ]);
 
   const handleSignIn = async (email: string, password: string) => {
     if (!supabase) return;
@@ -455,6 +620,7 @@ export function App() {
           <DashboardView
             budgetName={activeBudget.name}
             userRole={currentUser.role}
+            warningThresholdPct={alertSettings.warningThresholdPct}
             transactions={activeTransactions}
             categories={activeCategories}
             selectedMonth={selectedMonth}
@@ -535,6 +701,10 @@ export function App() {
             currentUserId={currentUser.id}
             userRole={currentUser.role}
             syncSettings={syncSettings}
+            alertSettings={alertSettings}
+            plaidConnections={plaidConnections}
+            isBankSyncing={isBankSyncing}
+            bankSyncStatus={bankSyncStatus}
             user={user}
             syncStatus={syncStatus}
             isSyncing={isSyncing}
@@ -549,6 +719,13 @@ export function App() {
               saveSyncSettings(next);
               setSyncStatus('Connection settings saved.');
             }}
+            onSaveAlertSettings={(next) => {
+              setAlertSettings(next);
+              saveAlertSettings(next);
+            }}
+            onRequestLinkToken={handleRequestLinkToken}
+            onPlaidSuccess={handlePlaidSuccess}
+            onSyncBanksNow={handleSyncBanksNow}
             onSignIn={handleSignIn}
             onSignUp={handleSignUp}
             onSignOut={handleSignOut}

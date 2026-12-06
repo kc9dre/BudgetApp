@@ -896,3 +896,19 @@ th {
     white-space: nowrap;
   }
 }
+
+/* Budget Warnings */
+.alert-warning {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--amber);
+}
+
+.badge-rose {
+  background: rgba(244, 63, 94, 0.16);
+  color: var(--rose);
+}
+
+.progress-fill.near {
+  background: var(--amber);
+}

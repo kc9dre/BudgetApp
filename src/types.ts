@@ -89,3 +89,18 @@ export interface PlannedMeal {
   notes?: string;
   plannedByName: string;
 }
+
+export interface PlaidConnection {
+  id: string;
+  budgetId: string;
+  institutionName: string;
+  ownerName: string;
+  lastSyncedAt?: string;
+}
+
+export interface AlertSettings {
+  warningThresholdPct: number; // default 80
+  browserNotifications: boolean;
+  autoBankSyncHours: number; // default 2
+  lastBankSyncAt?: string;
+}

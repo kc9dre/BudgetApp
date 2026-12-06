@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  Building2,
   Cloud,
   CloudOff,
   Copy,
@@ -12,13 +14,25 @@ import {
   Users,
 } from 'lucide-react';
 import { User } from '@supabase/supabase-js';
-import { BudgetRole, BudgetWorkspace, SyncSettings, Transaction } from '../types';
+import { usePlaidLink } from 'react-plaid-link';
+import {
+  AlertSettings,
+  BudgetRole,
+  BudgetWorkspace,
+  PlaidConnection,
+  SyncSettings,
+  Transaction,
+} from '../types';
 
 interface SettingsViewProps {
   activeBudget: BudgetWorkspace;
   currentUserId: string;
   userRole: BudgetRole;
   syncSettings: SyncSettings;
+  alertSettings: AlertSettings;
+  plaidConnections: PlaidConnection[];
+  isBankSyncing: boolean;
+  bankSyncStatus: string;
   user: User | null;
   syncStatus: string;
   isSyncing: boolean;
@@ -29,6 +43,10 @@ interface SettingsViewProps {
   onUpdateMemberRole: (memberId: string, role: BudgetRole) => Promise<void>;
   onRemoveMember: (memberId: string) => Promise<void>;
   onSaveSyncSettings: (settings: SyncSettings) => void;
+  onSaveAlertSettings: (settings: AlertSettings) => void;
+  onRequestLinkToken: () => Promise<string | null>;
+  onPlaidSuccess: (publicToken: string, institutionName: string) => Promise<void>;
+  onSyncBanksNow: () => Promise<void>;
   onSignIn: (email: string, password: string) => Promise<void>;
   onSignUp: (email: string, password: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -41,6 +59,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   currentUserId,
   userRole,
   syncSettings,
+  alertSettings,
+  plaidConnections,
+  isBankSyncing,
+  bankSyncStatus,
   user,
   syncStatus,
   isSyncing,
@@ -51,6 +73,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateMemberRole,
   onRemoveMember,
   onSaveSyncSettings,
+  onSaveAlertSettings,
+  onRequestLinkToken,
+  onPlaidSuccess,
+  onSyncBanksNow,
   onSignIn,
   onSignUp,
   onSignOut,
@@ -72,6 +98,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [anonKey, setAnonKey] = useState(syncSettings.supabaseAnonKey);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [linkToken, setLinkToken] = useState<string | null>(null);
+  const [shouldOpenPlaid, setShouldOpenPlaid] = useState(false);
+
+  const { open: openPlaid, ready: plaidReady } = usePlaidLink({
+    token: linkToken,
+    onSuccess: (publicToken, metadata) => {
+      if (publicToken) {
+        const instName = metadata.institution?.name || 'Connected Bank';
+        void onPlaidSuccess(publicToken, instName);
+      }
+      setLinkToken(null);
+      setShouldOpenPlaid(false);
+    },
+    onExit: () => {
+      setShouldOpenPlaid(false);
+    },
+  });
+
+  useEffect(() => {
+    if (shouldOpenPlaid && plaidReady && linkToken) {
+      openPlaid();
+      setShouldOpenPlaid(false);
+    }
+  }, [shouldOpenPlaid, plaidReady, linkToken, openPlaid]);
+
+  const handleConnectBankClick = async () => {
+    const token = await onRequestLinkToken();
+    if (token) {
+      setLinkToken(token);
+      setShouldOpenPlaid(true);
+    }
+  };
+
+  const handleToggleNotifications = async (enabled: boolean) => {
+    if (enabled && 'Notification' in window && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      onSaveAlertSettings({ ...alertSettings, browserNotifications: perm === 'granted' });
+      return;
+    }
+    onSaveAlertSettings({ ...alertSettings, browserNotifications: enabled });
+  };
 
   const handleCopyCode = () => {
     void navigator.clipboard?.writeText(activeBudget.inviteCode);
@@ -401,6 +468,131 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
             {syncStatus && <p className="small muted">{syncStatus}</p>}
           </div>
+        )}
+      </div>
+
+      {/* Bank Connections (Plaid) */}
+      <div className="card stack-md">
+        <div className="row-between wrap">
+          <div className="row-gap">
+            <Building2 size={20} className="text-sky" />
+            <h2>Connected Bank Accounts (Plaid)</h2>
+          </div>
+          <div className="row-gap">
+            {user && plaidConnections.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={isBankSyncing}
+                onClick={() => void onSyncBanksNow()}
+              >
+                <RefreshCw size={15} className={isBankSyncing ? 'spin' : ''} />
+                {isBankSyncing ? 'Pulling...' : 'Pull Bank Transactions'}
+              </button>
+            )}
+            {(userRole === 'owner' || userRole === 'editor') && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!user || isBankSyncing}
+                onClick={() => void handleConnectBankClick()}
+              >
+                <Plus size={15} /> Connect Bank
+              </button>
+            )}
+          </div>
+        </div>
+
+        <p className="muted small">
+          Link your checking, savings, or credit card logins (up to 10 free on Plaid Trial). Sign
+          in to Cloud Sync first, and ensure <code>PLAID_CLIENT_ID</code>,{' '}
+          <code>PLAID_SECRET</code>, and <code>SUPABASE_SERVICE_ROLE_KEY</code> are set in Vercel.
+        </p>
+
+        {plaidConnections.length > 0 ? (
+          <div className="stack-xs">
+            {plaidConnections.map((conn) => (
+              <div key={conn.id} className="member-row">
+                <div>
+                  <strong>{conn.institutionName}</strong>
+                  <div className="muted small">Linked by {conn.ownerName}</div>
+                </div>
+                <div className="muted small">
+                  {conn.lastSyncedAt
+                    ? `Synced ${new Date(conn.lastSyncedAt).toLocaleString()}`
+                    : 'Pending first sync'}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="muted small">
+            {user ? 'No banks connected to this budget yet.' : 'Sign in to Cloud Sync to link banks.'}
+          </p>
+        )}
+
+        {bankSyncStatus && <p className="small muted">{bankSyncStatus}</p>}
+      </div>
+
+      {/* Budget Warnings & Auto-Sync */}
+      <div className="card stack-md">
+        <div className="row-gap">
+          <Bell size={20} className="text-amber" />
+          <h2>Budget Warnings & Auto-Pull</h2>
+        </div>
+
+        <div className="grid-3">
+          <label className="field">
+            <span>Warn When Category Reaches (%)</span>
+            <select
+              value={alertSettings.warningThresholdPct}
+              onChange={(e) =>
+                onSaveAlertSettings({
+                  ...alertSettings,
+                  warningThresholdPct: Number(e.target.value),
+                })
+              }
+            >
+              <option value={70}>70% of budget</option>
+              <option value={75}>75% of budget</option>
+              <option value={80}>80% of budget (Recommended)</option>
+              <option value={90}>90% of budget</option>
+            </select>
+          </label>
+
+          <label className="field">
+            <span>Auto Bank Pull Interval</span>
+            <select
+              value={alertSettings.autoBankSyncHours}
+              onChange={(e) =>
+                onSaveAlertSettings({
+                  ...alertSettings,
+                  autoBankSyncHours: Number(e.target.value),
+                })
+              }
+            >
+              <option value={2}>Every 2 hours</option>
+              <option value={4}>Every 4 hours</option>
+              <option value={12}>Every 12 hours</option>
+              <option value={0}>Manual only</option>
+            </select>
+          </label>
+
+          <label className="field checkbox-field">
+            <input
+              type="checkbox"
+              checked={alertSettings.browserNotifications}
+              onChange={(e) => void handleToggleNotifications(e.target.checked)}
+            />
+            <span>Push / Browser Notifications</span>
+          </label>
+        </div>
+
+        {alertSettings.lastBankSyncAt && (
+          <p className="muted small">
+            Last automatic/manual bank pull:{' '}
+            {new Date(alertSettings.lastBankSyncAt).toLocaleString()}
+          </p>
         )}
       </div>
 
